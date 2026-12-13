@@ -8,11 +8,12 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="style.css?v=4">
+  <link rel="stylesheet" href="style.css?v=5">
 </head>
 <body>
   <header class="topbar">
     <span class="brand">[ IL SISTEMA ]</span>
+    <button id="sync-ind" class="sync-ind" data-state="off">Sync non configurata</button>
     <span id="today" class="muted"></span>
   </header>
 
@@ -90,6 +91,17 @@
         <div id="log-list"></div>
       </div>
       <div class="window">
+        <div class="window-title">SINCRONIZZAZIONE</div>
+        <p class="muted small">Collega Google Drive per tenere allineati telefono e PC. Incolla il Client ID OAuth del tuo progetto Google Cloud (finisce con <code>.apps.googleusercontent.com</code>).</p>
+        <input id="g-client" class="field" placeholder="Client ID Google" autocomplete="off" spellcheck="false">
+        <div class="buttons">
+          <button id="btn-glink">Collega Google Drive</button>
+          <button id="btn-sync" class="ghost">Sincronizza ora</button>
+          <button id="btn-gunlink" class="ghost">Scollega</button>
+        </div>
+        <div id="sync-status" class="muted small"></div>
+      </div>
+      <div class="window">
         <div class="window-title">DATI</div>
         <p class="muted small">I dati sono salvati su questo dispositivo. Per sincronizzarli con il PC esporta il file e sostituisci <code>Sistema\stato.json</code>.</p>
         <div class="buttons">
@@ -118,6 +130,6 @@
     </form>
   </dialog>
 
-  <script src="app.js?v=4"></script>
+  <script src="app.js?v=5"></script>
 </body>
 </html>

@@ -165,3 +165,9 @@ dialog {
 dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
 dialog select { width: 100%; font: inherit; padding: 8px; margin: 4px 0 10px; background: #0b1630; color: var(--text); border: 1px solid var(--line); }
 code { color: var(--accent); }
+
+.sync-ind { border: none; background: transparent; padding: 0 8px; font-size: 11px; color: var(--muted); margin-left: auto; margin-right: 10px; max-width: 45vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sync-ind[data-state="ok"] { color: var(--ok); }
+.sync-ind[data-state="warn"], .sync-ind[data-state="busy"] { color: var(--gold); }
+.sync-ind[data-state="err"] { color: var(--red); }
+.field { width: 100%; font: inherit; font-size: 13px; padding: 9px; margin-top: 6px; background: #0b1630; color: var(--text); border: 1px solid var(--line); border-radius: 3px; }

@@ -50,8 +50,173 @@ function log(evento) {
   S.log.push({ data: todayStr(), evento });
 }
 
-function save() {
+/* touch = true quando i dati sono cambiati davvero: aggiorna il timestamp e avvia la sincronizzazione */
+function save(touch = true) {
+  if (touch) S.aggiornato_il = new Date().toISOString();
   localStorage.setItem(STORAGE_KEY, JSON.stringify(S));
+  if (touch) scheduleSync();
+}
+
+/* ---------- sincronizzazione con Google Drive ----------
+   Il file condiviso è "stato.json" nel Drive del Player, creato da questa app
+   (permesso drive.file: l'app vede solo i file che ha creato lei).
+   Regola: vince la versione con "aggiornato_il" cambiato rispetto all'ultima sincronizzazione;
+   se sono cambiate entrambe, decide il Player. */
+const G = {
+  scope: "https://www.googleapis.com/auth/drive.file",
+  clientId: () => localStorage.getItem("sistema.gclient") || "",
+  fileId: () => localStorage.getItem("sistema.gfile") || "",
+  base: () => localStorage.getItem("sistema.sync_base") || "",
+  token: null,
+  exp: 0,
+  client: null,
+  busy: false,
+  timer: null,
+};
+
+function syncStatus(text, state = "") {
+  const el = $("#sync-ind");
+  if (el) { el.textContent = text; el.dataset.state = state; }
+  const st = $("#sync-status");
+  if (st) st.textContent = text;
+}
+
+function loadGis() {
+  if (window.google?.accounts?.oauth2) return Promise.resolve();
+  return new Promise((ok, ko) => {
+    const s = document.createElement("script");
+    s.src = "https://accounts.google.com/gsi/client";
+    s.onload = ok;
+    s.onerror = () => ko(new Error("Libreria Google non raggiungibile"));
+    document.head.appendChild(s);
+  });
+}
+
+/* interactive = true solo dopo un tocco del Player: il popup di Google viene bloccato altrimenti */
+async function getToken(interactive) {
+  if (G.token && Date.now() < G.exp - 60000) return G.token;
+  if (!interactive) throw new Error("accesso richiesto");
+  await loadGis();
+  return new Promise((ok, ko) => {
+    G.client = google.accounts.oauth2.initTokenClient({
+      client_id: G.clientId(),
+      scope: G.scope,
+      callback: (r) => {
+        if (r.error) return ko(new Error(r.error));
+        G.token = r.access_token;
+        G.exp = Date.now() + (r.expires_in || 3600) * 1000;
+        ok(G.token);
+      },
+      error_callback: (e) => ko(new Error(e.type || "accesso annullato")),
+    });
+    G.client.requestAccessToken({ prompt: "" });
+  });
+}
+
+async function gfetch(url, opts = {}) {
+  const r = await fetch(url, { ...opts, headers: { ...(opts.headers || {}), Authorization: "Bearer " + G.token } });
+  if (r.status === 401) { G.token = null; throw new Error("accesso scaduto"); }
+  if (!r.ok) throw new Error("Drive " + r.status);
+  return r;
+}
+
+async function driveFindFile() {
+  const q = encodeURIComponent("name='stato.json' and trashed=false");
+  const r = await gfetch(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,modifiedTime)&orderBy=modifiedTime desc`);
+  const files = (await r.json()).files || [];
+  return files[0]?.id || "";
+}
+
+async function driveCreate(data) {
+  const meta = { name: "stato.json", mimeType: "application/json" };
+  const body = new FormData();
+  body.append("metadata", new Blob([JSON.stringify(meta)], { type: "application/json" }));
+  body.append("file", new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
+  const r = await gfetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id", { method: "POST", body });
+  return (await r.json()).id;
+}
+
+async function driveRead(id) {
+  const r = await gfetch(`https://www.googleapis.com/drive/v3/files/${id}?alt=media`);
+  return r.json();
+}
+
+async function driveUpdate(id, data) {
+  await gfetch(`https://www.googleapis.com/upload/drive/v3/files/${id}?uploadType=media`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data, null, 2),
+  });
+}
+
+function scheduleSync() {
+  if (!G.clientId() || !G.fileId()) return;
+  clearTimeout(G.timer);
+  G.timer = setTimeout(() => sync(false), 2500);
+}
+
+async function sync(interactive) {
+  if (!G.clientId()) return syncStatus("Sync non configurata", "off");
+  if (G.busy) return;
+  G.busy = true;
+  try {
+    try {
+      await getToken(interactive);
+    } catch {
+      return syncStatus("☁ Tocca per sincronizzare", "warn");
+    }
+    syncStatus("☁ Sincronizzazione…", "busy");
+    let id = G.fileId();
+    if (!id) {
+      id = await driveFindFile();
+      if (!id) {
+        S.aggiornato_il ||= new Date().toISOString();
+        id = await driveCreate(S);
+        localStorage.setItem("sistema.gfile", id);
+        localStorage.setItem("sistema.sync_base", S.aggiornato_il);
+        save(false);
+        return syncStatus("☁ Sincronizzato (file creato su Drive)", "ok");
+      }
+      localStorage.setItem("sistema.gfile", id);
+    }
+    const remote = await driveRead(id);
+    const L = S.aggiornato_il || "";
+    const R = remote.aggiornato_il || "";
+    const base = G.base();
+    let keep = "";
+    if (L === R) keep = "none";
+    else if (R !== base && L === base) keep = "remote";
+    else if (L !== base && R === base) keep = "local";
+    else {
+      keep = await ask(
+        "CONFLITTO DI SINCRONIZZAZIONE",
+        `<p>I dati sono cambiati sia qui sia su Drive.</p>
+         <p class="small">Questo dispositivo: livello ${S.player.livello}, ${S.player.xp_totale} XP totali, ${esc(L || "—")}<br>
+         Drive: livello ${remote.player?.livello}, ${remote.player?.xp_totale} XP totali, ${esc(R || "—")}</p>`,
+        [
+          { label: "Tieni questo dispositivo", value: "local" },
+          { label: "Tieni Drive", value: "remote" },
+        ]
+      );
+    }
+    if (keep === "remote") {
+      if (!remote.player || !remote.albero_abilita) throw new Error("file su Drive non valido");
+      S = remote;
+      migrate();
+      save(false);
+      render();
+      toast("[STATO AGGIORNATO DA DRIVE]");
+    } else if (keep === "local") {
+      await driveUpdate(id, S);
+    }
+    localStorage.setItem("sistema.sync_base", S.aggiornato_il || "");
+    syncStatus("☁ Sincronizzato " + new Date().toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" }), "ok");
+  } catch (e) {
+    if (String(e.message).includes("404")) localStorage.removeItem("sistema.gfile");
+    syncStatus("⚠ Sync non riuscita: " + e.message, "err");
+  } finally {
+    G.busy = false;
+  }
 }
 
 /* Finestra di dialogo: restituisce il valore del pulsante premuto */
@@ -107,7 +272,7 @@ async function load() {
     }
   }
   migrate();
-  save();
+  save(false);
 }
 
 function firstRunImport() {
@@ -452,6 +617,27 @@ function bossWarnings() {
 
 /* ---------- eventi ---------- */
 function bindEvents() {
+  $("#g-client").value = G.clientId();
+  $("#sync-ind").addEventListener("click", () => sync(true));
+  $("#btn-sync").addEventListener("click", () => sync(true));
+  $("#btn-glink").addEventListener("click", () => {
+    const id = $("#g-client").value.trim();
+    if (!/\.apps\.googleusercontent\.com$/.test(id)) return toast("[ERRORE: CLIENT ID NON VALIDO]", true);
+    if (id !== G.clientId()) {
+      localStorage.setItem("sistema.gclient", id);
+      localStorage.removeItem("sistema.gfile");
+      G.token = null;
+    }
+    sync(true);
+  });
+  $("#btn-gunlink").addEventListener("click", () => {
+    ["sistema.gclient", "sistema.gfile", "sistema.sync_base"].forEach((k) => localStorage.removeItem(k));
+    G.token = null;
+    $("#g-client").value = "";
+    syncStatus("Sync non configurata", "off");
+    toast("[DRIVE SCOLLEGATO]");
+  });
+
   document.querySelectorAll(".tabbar button").forEach((b) =>
     b.addEventListener("click", () => {
       document.querySelectorAll(".tabbar button").forEach((x) => x.classList.toggle("active", x === b));
@@ -525,8 +711,12 @@ function bindEvents() {
   bindEvents();
   render();
   await dailyRollover();
-  save();
+  save(false);
   render();
   bossWarnings();
+  sync(false);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") sync(false);
+  });
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 })();
