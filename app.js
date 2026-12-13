@@ -118,7 +118,7 @@ function firstRunImport() {
       <div class="window-title">RISVEGLIO DEL PLAYER</div>
       <p>Nessun dato trovato su questo dispositivo.</p>
       <p class="muted small">Seleziona il file <code>stato.json</code>, per esempio dalla cartella <code>Sistema</code> di OneDrive. I dati restano solo su questo dispositivo.</p>
-      <div class="buttons"><label class="btn">Seleziona stato.json<input type="file" accept="application/json,.json" hidden></label></div>
+      <div class="buttons"><label class="btn">Seleziona stato.json<input type="file" hidden></label></div>
       <p id="first-run-err" class="small" style="color:var(--red)"></p>
     </div></main>`;
     document.querySelector(".topbar").after(box);
