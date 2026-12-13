@@ -1,0 +1,532 @@
+/* IL SISTEMA: app del Player (v1)
+   Dati: copia locale in localStorage; la prima volta li legge da ../stato.json.
+   Regole: quelle del CLAUDE.md, versione 1. */
+"use strict";
+
+const STORAGE_KEY = "sistema.stato";
+const XP = { bassa: 10, media: 25, alta: 100 };
+const RANKS = [
+  { r: "E", min: 1, max: 19 },
+  { r: "D", min: 20, max: 39 },
+  { r: "C", min: 40, max: 59 },
+  { r: "B", min: 60, max: 74 },
+  { r: "A", min: 75, max: 89 },
+  { r: "S", min: 90, max: 100 },
+];
+const WARN_DAYS = [30, 14, 7, 3];
+
+let S = null; // stato corrente
+
+/* ---------- utilità ---------- */
+const $ = (sel) => document.querySelector(sel);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+function todayStr(d = new Date()) {
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+const monthStr = () => todayStr().slice(0, 7);
+function daysUntil(iso) {
+  const t = new Date(iso.slice(0, 10) + "T00:00:00");
+  const n = new Date(todayStr() + "T00:00:00");
+  return Math.round((t - n) / 86400000);
+}
+function rankOf(level) { return RANKS.find((k) => level >= k.min && level <= k.max) || RANKS[0]; }
+function xpNeeded(level) {
+  let need = 100 * Math.pow(1.08, level);
+  if (RANKS.some((k) => k.min === level + 1)) need *= 1.5; // salto al cambio di rango
+  return Math.round(need);
+}
+
+function toast(text, red = false) {
+  const el = document.createElement("div");
+  el.className = "toast" + (red ? " red" : "");
+  el.textContent = text;
+  $("#toasts").appendChild(el);
+  setTimeout(() => el.remove(), 3800);
+}
+
+function log(evento) {
+  S.log = S.log || [];
+  S.log.push({ data: todayStr(), evento });
+}
+
+function save() {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(S));
+}
+
+/* Finestra di dialogo: restituisce il valore del pulsante premuto */
+function ask(title, bodyHTML, buttons) {
+  return new Promise((resolve) => {
+    const dlg = $("#dlg");
+    $("#dlg-title").textContent = title;
+    $("#dlg-body").innerHTML = bodyHTML;
+    const bx = $("#dlg-buttons");
+    bx.innerHTML = "";
+    let done = false;
+    // Il risultato arriva dal clic sul pulsante, non dall'evento "close",
+    // che alcuni browser non emettono in modo affidabile.
+    const finish = (v) => {
+      if (done) return;
+      done = true;
+      if (dlg.open) dlg.close();
+      resolve(v);
+    };
+    for (const b of buttons) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = b.label;
+      if (b.cls) btn.className = b.cls;
+      btn.addEventListener("click", () => finish(b.value));
+      bx.appendChild(btn);
+    }
+    dlg.oncancel = (e) => {
+      e.preventDefault(); // le finestre senza "Annulla" (es. zona penalità) non si chiudono con Esc
+      if (buttons.some((b) => b.value === "annulla")) finish("annulla");
+    };
+    dlg.showModal();
+  });
+}
+
+/* ---------- caricamento ---------- */
+async function fetchServerState() {
+  const r = await fetch("../stato.json", { cache: "no-store" });
+  if (!r.ok) throw new Error("stato.json non trovato sul server");
+  return r.json();
+}
+
+async function load() {
+  const local = localStorage.getItem(STORAGE_KEY);
+  if (local) {
+    S = JSON.parse(local);
+  } else {
+    try {
+      S = await fetchServerState();
+    } catch {
+      // Online (GitHub Pages) stato.json non viene pubblicato: si importa dal dispositivo.
+      S = await firstRunImport();
+    }
+  }
+  migrate();
+  save();
+}
+
+function firstRunImport() {
+  return new Promise((resolve) => {
+    const box = document.createElement("div");
+    box.id = "first-run";
+    box.innerHTML = `<main><div class="window">
+      <div class="window-title">RISVEGLIO DEL PLAYER</div>
+      <p>Nessun dato trovato su questo dispositivo.</p>
+      <p class="muted small">Seleziona il file <code>stato.json</code>, per esempio dalla cartella <code>Sistema</code> di OneDrive. I dati restano solo su questo dispositivo.</p>
+      <div class="buttons"><label class="btn">Seleziona stato.json<input type="file" accept="application/json,.json" hidden></label></div>
+      <p id="first-run-err" class="small" style="color:var(--red)"></p>
+    </div></main>`;
+    document.querySelector(".topbar").after(box);
+    document.querySelectorAll("body > main, .tabbar").forEach((el) => (el.hidden = true));
+    box.querySelector("input").addEventListener("change", async (e) => {
+      const f = e.target.files[0];
+      if (!f) return;
+      try {
+        const data = JSON.parse(await f.text());
+        if (!data.player || !data.albero_abilita) throw new Error();
+        box.remove();
+        document.querySelectorAll("body > main, .tabbar").forEach((el) => (el.hidden = false));
+        resolve(data);
+      } catch {
+        box.querySelector("#first-run-err").textContent = "[ERRORE: FILE NON VALIDO]";
+        e.target.value = "";
+      }
+    });
+  });
+}
+
+function migrate() {
+  const p = S.player;
+  p.xp_livello ??= 0;
+  p.xp_totale ??= 0;
+  p.punti_liberi ??= 0;
+  p.gold ??= 0;
+  p.xp_oggi ??= 0;
+  p.prove_superate ??= [];
+  S.missioni_settimanali ??= [];
+  S.missioni_mensili ??= [];
+  S.log ??= [];
+  for (const m of S.missione_giornaliera.missioni) m.xp ??= XP.bassa;
+  for (const k of Object.keys(S.albero_abilita)) recomputeMacro(k);
+}
+
+/* ---------- motore di esperienza ---------- */
+function recomputeMacro(code) {
+  const m = S.albero_abilita[code];
+  const vals = Object.values(m.sotto).filter((s) => !s.bloccata && typeof s.valore === "number").map((s) => s.valore);
+  m.valore = vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : 0;
+}
+
+function addSubXP(macro, sub, amt) {
+  const s = S.albero_abilita[macro].sotto[sub];
+  s.xp = (s.xp || 0) + amt;
+  while (s.valore < 100 && s.xp >= 10 * s.valore) {
+    s.xp -= 10 * s.valore;
+    s.valore += 1;
+    toast(`[${sub.toUpperCase()} +1 → ${s.valore}]`);
+    log(`${macro} › ${sub} sale a ${s.valore}.`);
+  }
+  recomputeMacro(macro);
+}
+
+function gainPlayerXP(amt) {
+  const p = S.player;
+  p.xp_totale += amt;
+  p.xp_livello += amt;
+  p.xp_oggi += amt;
+  p.gold += amt / 2;
+  for (;;) {
+    const need = xpNeeded(p.livello);
+    if (p.xp_livello < need || p.livello >= 100) break;
+    const next = RANKS.find((k) => k.min === p.livello + 1);
+    if (next && !p.prove_superate.includes(next.r)) {
+      toast(`[PROVA DI AVANZAMENTO RICHIESTA: RANGO ${next.r}]`, true);
+      break;
+    }
+    p.xp_livello -= need;
+    p.livello += 1;
+    p.rango = rankOf(p.livello).r;
+    p.punti_liberi += 3;
+    toast(`[LIVELLO AUMENTATO → ${p.livello}]`);
+    toast("[+3 PUNTI LIBERI]");
+    log(`Livello ${p.livello} raggiunto. +3 punti liberi.`);
+  }
+}
+
+/* Risolve i tag di una missione ("LNG", "DSC/Organizzazione") in sotto-abilità */
+async function resolveAndAward(title, tags, amount) {
+  const share = Math.max(1, Math.round(amount / tags.length));
+  let html = `<p class="muted small">Ricompensa: ${amount} XP, divisa tra le abilità.</p>`;
+  tags.forEach((t, i) => {
+    const [macro, sub] = t.split("/");
+    const m = S.albero_abilita[macro];
+    if (!m) return;
+    const opts = Object.entries(m.sotto)
+      .filter(([, s]) => !s.bloccata)
+      .map(([n]) => `<option ${n === sub ? "selected" : ""}>${esc(n)}</option>`)
+      .join("");
+    html += `<div class="label">${esc(macro)}: ${esc(m.nome)} · +${share} XP</div>
+      <select data-macro="${esc(macro)}" id="sel-${i}" ${sub ? "disabled" : ""}>${opts}</select>`;
+  });
+  const res = await ask(title, html, [
+    { label: "Conferma", value: "ok" },
+    { label: "Annulla", value: "annulla", cls: "ghost" },
+  ]);
+  if (res !== "ok") return false;
+  document.querySelectorAll("#dlg-body select").forEach((sel) => {
+    addSubXP(sel.dataset.macro, sel.value, share);
+  });
+  gainPlayerXP(share * tags.length);
+  return true;
+}
+
+/* ---------- ciclo giornaliero e penalità ---------- */
+async function dailyRollover() {
+  const md = S.missione_giornaliera;
+  const today = todayStr();
+  if (S.giorni_grazia.mese !== monthStr()) {
+    S.giorni_grazia = { mese: monthStr(), rimasti: 2 };
+  }
+  if (md.data === today) return;
+
+  if (md.data) {
+    const incomplete = md.missioni.some((m) => !m.fatta);
+    if (incomplete) {
+      const g = S.giorni_grazia.rimasti;
+      const res = await ask(
+        "ZONA PENALITÀ",
+        `<p>La missione giornaliera del <b>${esc(md.data)}</b> non è stata completata.</p>
+         <p class="muted small">Penalità: serie azzerata, −50% dell'XP di quel giorno, missione di recupero oggi.</p>`,
+        [
+          ...(g > 0 ? [{ label: `Usa giorno di grazia (${g} rimasti)`, value: "grazia" }] : []),
+          { label: "Forza maggiore", value: "forza" },
+          { label: "Accetta la penalità", value: "pena", cls: "danger" },
+        ]
+      );
+      if (res === "grazia") {
+        S.giorni_grazia.rimasti -= 1;
+        log(`Giorno di grazia usato per il ${md.data}.`);
+        toast("[GIORNO DI GRAZIA CONSUMATO]");
+      } else if (res === "forza") {
+        log(`Forza maggiore dichiarata per il ${md.data}.`);
+        toast("[FORZA MAGGIORE REGISTRATA]");
+      } else {
+        const p = S.player;
+        const lost = Math.floor(p.xp_oggi / 2);
+        p.xp_livello = Math.max(0, p.xp_livello - lost);
+        p.xp_totale = Math.max(0, p.xp_totale - lost);
+        p.gold = Math.max(0, p.gold - lost / 2);
+        S.albero_abilita.DSC.sotto.Costanza.serie_giorni = 0;
+        md.missione_recupero = { data: today, testo: "1 ora di lavoro profondo extra, oltre alle missioni normali", fatta: false };
+        log(`Penalità per il ${md.data}: −${lost} XP, serie azzerata, missione di recupero.`);
+        toast("[ZONA PENALITÀ ATTIVATA]", true);
+      }
+    }
+  }
+  if (md.missione_recupero && md.missione_recupero.data !== today) md.missione_recupero = null;
+  md.data = today;
+  md.missioni.forEach((m) => (m.fatta = false));
+  S.player.xp_oggi = 0;
+  save();
+}
+
+async function completeDaily(id) {
+  const md = S.missione_giornaliera;
+  const m = md.missioni.find((x) => x.id === id);
+  if (!m || m.fatta) return;
+  const ok = await resolveAndAward(m.testo, m.stat, m.xp);
+  if (!ok) return render();
+  m.fatta = true;
+  log(`Missione giornaliera: "${m.testo}" completata.`);
+  if (md.missioni.every((x) => x.fatta)) {
+    const c = S.albero_abilita.DSC.sotto.Costanza;
+    c.serie_giorni = (c.serie_giorni || 0) + 1;
+    toast("[MISSIONE GIORNALIERA COMPLETATA]");
+    toast(`[SERIE: ${c.serie_giorni} GIORNI]`);
+    log(`Missione giornaliera completata. Serie: ${c.serie_giorni}.`);
+    await resolveAndAward("Missione giornaliera completata", ["DSC/Costanza"], XP.bassa);
+  }
+  save();
+  render();
+}
+
+async function completePeriodic(listName, idx) {
+  const m = S[listName][idx];
+  if (!m || m.fatta) return;
+  const ok = await resolveAndAward(m.testo, m.stat || ["DSC/Organizzazione"], m.xp || XP.media);
+  if (!ok) return render();
+  m.fatta = true;
+  log(`Missione "${m.testo}" completata.`);
+  save();
+  render();
+}
+
+async function completeRecupero() {
+  const r = S.missione_giornaliera.missione_recupero;
+  if (!r || r.fatta) return;
+  const res = await ask("MISSIONE DI RECUPERO", `<p>${esc(r.testo)}</p><p class="muted small">Il recupero chiude la penalità e non dà XP.</p>`, [
+    { label: "Completata", value: "ok" },
+    { label: "Annulla", value: "annulla", cls: "ghost" },
+  ]);
+  if (res !== "ok") return render();
+  r.fatta = true;
+  log("Missione di recupero completata.");
+  toast("[PENALITÀ ESTINTA]");
+  save();
+  render();
+}
+
+function spendPoint(macro, sub) {
+  const p = S.player;
+  const s = S.albero_abilita[macro].sotto[sub];
+  if (p.punti_liberi <= 0 || s.valore >= 100) return;
+  s.valore += 1;
+  p.punti_liberi -= 1;
+  recomputeMacro(macro);
+  log(`Punto libero assegnato a ${macro} › ${sub} (${s.valore}).`);
+  save();
+  render();
+}
+
+/* ---------- rendering ---------- */
+function renderStato() {
+  const p = S.player;
+  $("#p-nome").textContent = p.nome;
+  $("#p-livello").textContent = p.livello;
+  $("#p-rango").textContent = p.rango;
+  $("#p-gold").innerHTML = `<span class="gold">${Math.floor(p.gold)} ₲</span>`;
+  $("#p-classe").textContent = p.classe;
+  $("#p-obiettivo").textContent = p.classe_obiettivo;
+  $("#p-serie").textContent = `${S.albero_abilita.DSC.sotto.Costanza.serie_giorni || 0} giorni`;
+  $("#p-grazia").textContent = `${S.giorni_grazia.rimasti} / 2`;
+  $("#p-punti").textContent = p.punti_liberi;
+  const need = xpNeeded(p.livello);
+  $("#p-xpbar").style.width = Math.min(100, (100 * p.xp_livello) / need) + "%";
+  $("#p-xptext").textContent = `${p.xp_livello} / ${need} XP · oggi +${p.xp_oggi} XP · totale ${p.xp_totale} XP`;
+
+  const canSpend = p.punti_liberi > 0;
+  $("#macro-list").innerHTML = Object.entries(S.albero_abilita)
+    .map(([code, m]) => {
+      const subs = Object.entries(m.sotto)
+        .map(([n, s]) => {
+          if (s.bloccata) return `<div class="sub locked"><span>${esc(n)}</span><span>bloccata</span><span></span></div>`;
+          const plus = canSpend ? `<button class="ghost" style="padding:0 6px" data-spend="${esc(code)}|${esc(n)}">+</button>` : `<span class="num">${s.valore}</span>`;
+          return `<div class="sub"><span>${esc(n)}</span><div class="bar"><div class="fill" style="width:${s.valore}%"></div></div>${plus}</div>`;
+        })
+        .join("");
+      return `<details class="macro"><summary><span class="sigla">${esc(code)}</span>
+        <div><div>${esc(m.nome)}</div><div class="bar"><div class="fill" style="width:${m.valore}%"></div></div></div>
+        <span class="num">${m.valore}</span></summary><div class="subs">${subs}</div></details>`;
+    })
+    .join("");
+}
+
+function questHTML(m, attr) {
+  const tags = (m.stat || []).join(" · ");
+  return `<label class="quest ${m.fatta ? "done" : ""}">
+    <input type="checkbox" ${m.fatta ? "checked disabled" : ""} ${attr}>
+    <div><div class="qtext">${esc(m.testo)}</div><div class="tags">${esc(tags)} · ${m.xp || XP.media} XP</div></div></label>`;
+}
+
+function renderMissioni() {
+  const md = S.missione_giornaliera;
+  $("#daily-list").innerHTML = md.missioni.map((m) => questHTML(m, `data-daily="${m.id}"`)).join("");
+  const done = md.missioni.filter((m) => m.fatta).length;
+  $("#daily-status").textContent = `Progresso: ${done} / ${md.missioni.length}`;
+
+  const r = md.missione_recupero;
+  $("#recupero-box").hidden = !r;
+  if (r) $("#recupero-text").innerHTML = `<label class="quest ${r.fatta ? "done" : ""}"><input type="checkbox" ${r.fatta ? "checked disabled" : ""} data-recupero><div class="qtext">${esc(r.testo)}</div></label>`;
+
+  const list = (name, sel) => {
+    const arr = S[name];
+    $(sel).innerHTML = arr.length ? arr.map((m, i) => questHTML(m, `data-periodic="${name}|${i}"`)).join("") : `<div class="empty">Nessuna missione assegnata.</div>`;
+  };
+  list("missioni_settimanali", "#weekly-list");
+  list("missioni_mensili", "#monthly-list");
+}
+
+function renderDungeon() {
+  $("#dungeon-list").innerHTML = S.dungeon
+    .map((d) => {
+      const bosses = d.boss || [];
+      const red = bosses.some((b) => b.portale_rosso && daysUntil(b.data) >= 0);
+      const bossHTML = bosses
+        .map((b) => {
+          const n = daysUntil(b.data);
+          const cls = n < 0 ? "muted" : n <= 7 ? "danger" : n <= 30 ? "warn" : "";
+          const when = n < 0 ? "concluso" : n === 0 ? "OGGI" : `tra ${n} giorni`;
+          return `<div class="boss"><div>${esc(b.nome)}${b.portale_rosso ? ` <span class="tag-red">PORTALE ROSSO</span>` : ""}
+            <div class="muted small">${esc(b.data)}</div></div><div class="countdown ${cls}">${when}</div></div>`;
+        })
+        .join("");
+      const piani = (d.piani || []).map((p) => `<div class="small">› ${esc(p.nome)}</div>`).join("");
+      return `<div class="window ${red ? "red" : ""}">
+        <div class="window-title ${red ? "red" : ""}">${esc(d.nome.toUpperCase())}</div>
+        <div class="grid2"><div><span class="label">CATEGORIA</span> <span class="val">${esc(d.categoria)}</span></div>
+        <div><span class="label">RANGO</span> <span class="val">${esc(d.rango || "?")}</span></div>
+        ${d.categoria === "Accademico" ? `<div class="span2"><span class="label">APPELLO</span> <span class="val">${esc(d.appello || "da fissare")}</span></div>` : ""}</div>
+        ${piani ? `<div class="label">PIANI</div>${piani}` : ""}
+        ${bossHTML ? `<div class="label" style="margin-top:10px">BOSS</div>${bossHTML}` : ""}
+      </div>`;
+    })
+    .join("");
+}
+
+function renderRegistro() {
+  const inv = S.inventario || {};
+  const cons = [`Giorno di grazia ×${S.giorni_grazia.rimasti}`, ...(inv.consumabili || [])];
+  const group = (t, arr) => `<div class="inv-group"><div class="label">${t}</div>${arr.length ? arr.map(esc).join(" · ") : '<span class="empty">vuoto</span>'}</div>`;
+  $("#inventory").innerHTML =
+    group("CONSUMABILI", cons) + group("EQUIPAGGIAMENTO", inv.equipaggiamento || []) + group("TOMI", inv.tomi || []) + group("ARTEFATTI", inv.artefatti || []);
+  $("#log-list").innerHTML = S.log
+    .slice(-60)
+    .reverse()
+    .map((l) => `<div class="log"><span class="d">${esc(l.data)}</span>${esc(l.evento)}</div>`)
+    .join("");
+}
+
+function render() {
+  $("#today").textContent = new Date().toLocaleDateString("it-IT", { weekday: "short", day: "numeric", month: "short" });
+  renderStato();
+  renderMissioni();
+  renderDungeon();
+  renderRegistro();
+}
+
+function bossWarnings() {
+  for (const d of S.dungeon) {
+    for (const b of d.boss || []) {
+      const n = daysUntil(b.data);
+      if (b.portale_rosso && (WARN_DAYS.includes(n) || (n >= 0 && n < 3))) {
+        toast(`[PORTALE ROSSO] ${b.nome}: ${n === 0 ? "OGGI" : n + " giorni"}`, true);
+      }
+    }
+  }
+}
+
+/* ---------- eventi ---------- */
+function bindEvents() {
+  document.querySelectorAll(".tabbar button").forEach((b) =>
+    b.addEventListener("click", () => {
+      document.querySelectorAll(".tabbar button").forEach((x) => x.classList.toggle("active", x === b));
+      document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.id === "tab-" + b.dataset.tab));
+      window.scrollTo(0, 0);
+    })
+  );
+
+  document.body.addEventListener("click", (e) => {
+    const t = e.target;
+    if (t.matches("[data-daily]")) { e.preventDefault(); completeDaily(Number(t.dataset.daily)); }
+    else if (t.matches("[data-periodic]")) { e.preventDefault(); const [n, i] = t.dataset.periodic.split("|"); completePeriodic(n, Number(i)); }
+    else if (t.matches("[data-recupero]")) { e.preventDefault(); completeRecupero(); }
+    else if (t.matches("[data-spend]")) { e.preventDefault(); const [m, s] = t.dataset.spend.split("|"); spendPoint(m, s); }
+  });
+
+  $("#btn-export").addEventListener("click", () => {
+    const blob = new Blob([JSON.stringify(S, null, 2)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "stato.json";
+    a.click();
+    URL.revokeObjectURL(a.href);
+    toast("[STATO ESPORTATO]");
+  });
+
+  $("#btn-import").addEventListener("change", async (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    try {
+      const data = JSON.parse(await f.text());
+      if (!data.player || !data.albero_abilita) throw new Error("formato non valido");
+      const res = await ask("IMPORTA", "<p>I dati su questo dispositivo verranno sostituiti con quelli del file.</p>", [
+        { label: "Sostituisci", value: "ok", cls: "danger" },
+        { label: "Annulla", value: "annulla", cls: "ghost" },
+      ]);
+      if (res !== "ok") return;
+      S = data;
+      migrate();
+      save();
+      render();
+      toast("[STATO IMPORTATO]");
+    } catch (err) {
+      toast("[ERRORE: FILE NON VALIDO]", true);
+    }
+    e.target.value = "";
+  });
+
+  $("#btn-reload").addEventListener("click", async () => {
+    const res = await ask("RICARICA", "<p>I dati su questo dispositivo verranno sostituiti con <code>stato.json</code> del server.</p>", [
+      { label: "Ricarica", value: "ok", cls: "danger" },
+      { label: "Annulla", value: "annulla", cls: "ghost" },
+    ]);
+    if (res !== "ok") return;
+    try {
+      S = await fetchServerState();
+      migrate();
+      await dailyRollover();
+      save();
+      render();
+      toast("[STATO RICARICATO]");
+    } catch {
+      toast("[ERRORE: SERVER NON RAGGIUNGIBILE]", true);
+    }
+  });
+}
+
+/* ---------- avvio ---------- */
+(async function main() {
+  await load();
+  bindEvents();
+  render();
+  await dailyRollover();
+  save();
+  render();
+  bossWarnings();
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+})();
