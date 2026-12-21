@@ -171,3 +171,10 @@ code { color: var(--accent); }
 .sync-ind[data-state="warn"], .sync-ind[data-state="busy"] { color: var(--gold); }
 .sync-ind[data-state="err"] { color: var(--red); }
 .field { width: 100%; font: inherit; font-size: 13px; padding: 9px; margin-top: 6px; background: #0b1630; color: var(--text); border: 1px solid var(--line); border-radius: 3px; }
+
+/* Abilità dinamiche (v2) */
+.skill { padding: 8px 0; border-top: 1px solid rgba(58, 168, 255, 0.15); }
+.skill:first-child { border-top: none; }
+.skill-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 4px; }
+.skill .num { font-weight: 700; color: var(--accent); font-variant-numeric: tabular-nums; }
+#dlg .field, #dlg input.field { width: 100%; margin: 4px 0 10px; }

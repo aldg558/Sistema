@@ -8,7 +8,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="style.css?v=5">
+  <link rel="stylesheet" href="style.css?v=6">
 </head>
 <body>
   <header class="topbar">
@@ -39,7 +39,6 @@
           <div class="span2"><span class="label">OBIETTIVO</span> <span id="p-obiettivo" class="val"></span></div>
           <div><span class="label">SERIE</span> <span id="p-serie" class="val"></span></div>
           <div><span class="label">GRAZIA</span> <span id="p-grazia" class="val"></span></div>
-          <div class="span2"><span class="label">PUNTI LIBERI</span> <span id="p-punti" class="val"></span></div>
         </div>
         <div class="label">XP VERSO IL LIVELLO SUCCESSIVO</div>
         <div class="bar"><div id="p-xpbar" class="fill"></div></div>
@@ -48,7 +47,8 @@
 
       <div class="window">
         <div class="window-title">ABILITÀ</div>
-        <div id="macro-list"></div>
+        <div id="skill-list"></div>
+        <div class="buttons"><button id="btn-activity">+ Registra attività</button></div>
       </div>
     </section>
 
@@ -103,7 +103,7 @@
       </div>
       <div class="window">
         <div class="window-title">DATI</div>
-        <p class="muted small">I dati sono salvati su questo dispositivo. Per sincronizzarli con il PC esporta il file e sostituisci <code>Sistema\stato.json</code>.</p>
+        <p class="muted small">I dati sono salvati su questo dispositivo e sincronizzati con Google Drive. Esporta e importa servono solo come copia di sicurezza.</p>
         <div class="buttons">
           <button id="btn-export">Esporta stato.json</button>
           <label class="btn">Importa stato.json<input id="btn-import" type="file" hidden></label>
@@ -130,6 +130,6 @@
     </form>
   </dialog>
 
-  <script src="app.js?v=5"></script>
+  <script src="app.js?v=6"></script>
 </body>
 </html>

@@ -1,8 +1,8 @@
 /* Service worker: rende l'app installabile e utilizzabile offline.
    I file dell'app si leggono prima dalla rete, poi dalla cache se la rete manca. */
-const CACHE = "sistema-v5";
+const CACHE = "sistema-v6";
 // Quando cambi style.css o app.js, aumenta ?v= in index.html e qui, e il numero di CACHE.
-const SHELL = ["./", "index.html", "style.css?v=5", "app.js?v=5", "manifest.webmanifest", "icon-192.png", "icon-512.png"];
+const SHELL = ["./", "index.html", "style.css?v=6", "app.js?v=6", "manifest.webmanifest", "icon-192.png", "icon-512.png"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)));

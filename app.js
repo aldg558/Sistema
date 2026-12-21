@@ -1,6 +1,6 @@
-/* IL SISTEMA: app del Player (v1)
-   Dati: copia locale in localStorage; la prima volta li legge da ../stato.json.
-   Regole: quelle del CLAUDE.md, versione 1. */
+/* IL SISTEMA: app del Player (v2, dopo il reset del 21/12/2026)
+   Dati: copia locale in localStorage, sincronizzata con stato.json su Google Drive.
+   Le abilità non sono un albero fisso: nascono e salgono dalle attività registrate. */
 "use strict";
 
 const STORAGE_KEY = "sistema.stato";
@@ -14,6 +14,9 @@ const RANKS = [
   { r: "S", min: 90, max: 100 },
 ];
 const WARN_DAYS = [30, 14, 7, 3];
+const PROVE = ["C", "B", "A", "S"]; // ranghi che richiedono una prova di avanzamento
+const SKILL_MAX = 10;
+const skillNeed = (lv) => 25 * lv; // XP per passare dal livello lv al successivo
 
 let S = null; // stato corrente
 
@@ -200,7 +203,7 @@ async function sync(interactive) {
       );
     }
     if (keep === "remote") {
-      if (!remote.player || !remote.albero_abilita) throw new Error("file su Drive non valido");
+      if (!remote.player) throw new Error("file su Drive non valido");
       S = remote;
       migrate();
       save(false);
@@ -293,7 +296,7 @@ function firstRunImport() {
       if (!f) return;
       try {
         const data = JSON.parse(await f.text());
-        if (!data.player || !data.albero_abilita) throw new Error();
+        if (!data.player) throw new Error();
         box.remove();
         document.querySelectorAll("body > main, .tabbar").forEach((el) => (el.hidden = false));
         resolve(data);
@@ -309,34 +312,50 @@ function migrate() {
   const p = S.player;
   p.xp_livello ??= 0;
   p.xp_totale ??= 0;
-  p.punti_liberi ??= 0;
   p.gold ??= 0;
   p.xp_oggi ??= 0;
   p.prove_superate ??= [];
+  delete p.punti_liberi;
+  // vecchio formato (albero fisso): la serie passa al livello principale, l'albero viene tolto
+  if (S.albero_abilita) {
+    S.serie_giorni ??= S.albero_abilita.DSC?.sotto?.Costanza?.serie_giorni || 0;
+    delete S.albero_abilita;
+  }
+  S.abilita ??= [];
+  S.serie_giorni ??= 0;
+  S.missione_giornaliera ??= { data: null, missioni: [], missione_recupero: null };
   S.missioni_settimanali ??= [];
   S.missioni_mensili ??= [];
+  S.dungeon ??= [];
   S.log ??= [];
   for (const m of S.missione_giornaliera.missioni) m.xp ??= XP.bassa;
-  for (const k of Object.keys(S.albero_abilita)) recomputeMacro(k);
 }
 
 /* ---------- motore di esperienza ---------- */
-function recomputeMacro(code) {
-  const m = S.albero_abilita[code];
-  const vals = Object.values(m.sotto).filter((s) => !s.bloccata && typeof s.valore === "number").map((s) => s.valore);
-  m.valore = vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : 0;
+function findSkill(nome) {
+  const k = nome.trim().toLowerCase();
+  return S.abilita.find((a) => a.nome.toLowerCase() === k);
 }
 
-function addSubXP(macro, sub, amt) {
-  const s = S.albero_abilita[macro].sotto[sub];
-  s.xp = (s.xp || 0) + amt;
-  while (s.valore < 100 && s.xp >= 10 * s.valore) {
-    s.xp -= 10 * s.valore;
-    s.valore += 1;
-    toast(`[${sub.toUpperCase()} +1 → ${s.valore}]`);
-    log(`${macro} › ${sub} sale a ${s.valore}.`);
+function addSkillXP(nome, amt, tipo = "attiva") {
+  let s = findSkill(nome);
+  if (!s) {
+    s = { nome: nome.trim(), tipo, livello: 1, xp: 0, acquisita_il: todayStr() };
+    S.abilita.push(s);
+    toast(`[NUOVA ABILITÀ ACQUISITA: ${s.nome.toUpperCase()}]`);
+    log(`Nuova abilità acquisita: ${s.nome} (${tipo}).`);
   }
-  recomputeMacro(macro);
+  if (s.livello >= SKILL_MAX) return s;
+  s.xp += amt;
+  while (s.livello < SKILL_MAX && s.xp >= skillNeed(s.livello)) {
+    s.xp -= skillNeed(s.livello);
+    s.livello += 1;
+    const lbl = s.livello >= SKILL_MAX ? "MAX" : "Lv." + s.livello;
+    toast(`[${s.nome.toUpperCase()} → ${lbl}]`);
+    log(`${s.nome} sale a ${lbl}.`);
+  }
+  if (s.livello >= SKILL_MAX) s.xp = 0;
+  return s;
 }
 
 function gainPlayerXP(amt) {
@@ -349,45 +368,65 @@ function gainPlayerXP(amt) {
     const need = xpNeeded(p.livello);
     if (p.xp_livello < need || p.livello >= 100) break;
     const next = RANKS.find((k) => k.min === p.livello + 1);
-    if (next && !p.prove_superate.includes(next.r)) {
+    if (next && PROVE.includes(next.r) && !p.prove_superate.includes(next.r)) {
       toast(`[PROVA DI AVANZAMENTO RICHIESTA: RANGO ${next.r}]`, true);
       break;
     }
     p.xp_livello -= need;
     p.livello += 1;
     p.rango = rankOf(p.livello).r;
-    p.punti_liberi += 3;
     toast(`[LIVELLO AUMENTATO → ${p.livello}]`);
-    toast("[+3 PUNTI LIBERI]");
-    log(`Livello ${p.livello} raggiunto. +3 punti liberi.`);
+    log(`Livello ${p.livello} raggiunto (rango ${p.rango}).`);
   }
 }
 
-/* Risolve i tag di una missione ("LNG", "DSC/Organizzazione") in sotto-abilità */
-async function resolveAndAward(title, tags, amount) {
-  const share = Math.max(1, Math.round(amount / tags.length));
-  let html = `<p class="muted small">Ricompensa: ${amount} XP, divisa tra le abilità.</p>`;
-  tags.forEach((t, i) => {
-    const [macro, sub] = t.split("/");
-    const m = S.albero_abilita[macro];
-    if (!m) return;
-    const opts = Object.entries(m.sotto)
-      .filter(([, s]) => !s.bloccata)
-      .map(([n]) => `<option ${n === sub ? "selected" : ""}>${esc(n)}</option>`)
-      .join("");
-    html += `<div class="label">${esc(macro)}: ${esc(m.nome)} · +${share} XP</div>
-      <select data-macro="${esc(macro)}" id="sel-${i}" ${sub ? "disabled" : ""}>${opts}</select>`;
-  });
-  const res = await ask(title, html, [
+/* Finestra "registra attività": l'XP va a un'abilità esistente o a una nuova.
+   preset = { testo, xp, abilita } per le missioni; restituisce false se annullata. */
+async function awardActivity(title, preset = {}) {
+  const opts = S.abilita
+    .map((a) => `<option value="${esc(a.nome)}" ${a.nome === preset.abilita ? "selected" : ""}>${esc(a.nome)} · Lv.${a.livello}</option>`)
+    .join("");
+  const fixedText = preset.testo != null;
+  const html = `
+    ${fixedText ? `<p>${esc(preset.testo)}</p>` : `<div class="label">ATTIVITÀ SVOLTA</div><input id="aw-text" class="field" placeholder="es. due ore sullo stampo, allenamento, chiamata con il fornitore">`}
+    <div class="label">ABILITÀ</div>
+    <select id="aw-skill">${opts}<option value="__new" ${!S.abilita.length || (preset.abilita && !findSkill(preset.abilita)) ? "selected" : ""}>+ Nuova abilità…</option></select>
+    <div id="aw-new">
+      <input id="aw-name" class="field" placeholder="Nome della nuova abilità" value="${esc(preset.abilita && !findSkill(preset.abilita) ? preset.abilita : "")}">
+      <select id="aw-type"><option value="attiva">Attiva: qualcosa che sai fare</option><option value="passiva">Passiva: conoscenza o tratto</option></select>
+    </div>
+    ${preset.xp ? `<p class="muted small">Ricompensa: ${preset.xp} XP</p>` : `<div class="label">IMPEGNO</div>
+    <select id="aw-xp"><option value="${XP.bassa}">Basso · ${XP.bassa} XP</option><option value="${XP.media}" selected>Medio · ${XP.media} XP</option><option value="${XP.alta}">Alto, risultato importante · ${XP.alta} XP</option></select>`}
+    <p id="aw-err" class="small" style="color:var(--red)"></p>`;
+  const dlgP = ask(title, html, [
     { label: "Conferma", value: "ok" },
     { label: "Annulla", value: "annulla", cls: "ghost" },
   ]);
+  const sel = $("#aw-skill");
+  const toggle = () => ($("#aw-new").hidden = sel.value !== "__new");
+  sel.addEventListener("change", toggle);
+  toggle();
+  const res = await dlgP;
   if (res !== "ok") return false;
-  document.querySelectorAll("#dlg-body select").forEach((sel) => {
-    addSubXP(sel.dataset.macro, sel.value, share);
-  });
-  gainPlayerXP(share * tags.length);
+  const isNew = sel.value === "__new";
+  const nome = isNew ? $("#aw-name").value.trim() : sel.value;
+  const testo = fixedText ? preset.testo : $("#aw-text").value.trim();
+  if (!nome || (!fixedText && !testo)) {
+    toast("[ERRORE: SERVONO ATTIVITÀ E ABILITÀ]", true);
+    return false;
+  }
+  const amt = preset.xp || Number($("#aw-xp").value);
+  addSkillXP(nome, amt, isNew ? $("#aw-type").value : undefined);
+  gainPlayerXP(amt);
+  log(`${testo} → +${amt} XP a ${nome}.`);
   return true;
+}
+
+async function registerActivity() {
+  const ok = await awardActivity("REGISTRA ATTIVITÀ");
+  if (!ok) return;
+  save();
+  render();
 }
 
 /* ---------- ciclo giornaliero e penalità ---------- */
@@ -426,7 +465,7 @@ async function dailyRollover() {
         p.xp_livello = Math.max(0, p.xp_livello - lost);
         p.xp_totale = Math.max(0, p.xp_totale - lost);
         p.gold = Math.max(0, p.gold - lost / 2);
-        S.albero_abilita.DSC.sotto.Costanza.serie_giorni = 0;
+        S.serie_giorni = 0;
         md.missione_recupero = { data: today, testo: "1 ora di lavoro profondo extra, oltre alle missioni normali", fatta: false };
         log(`Penalità per il ${md.data}: −${lost} XP, serie azzerata, missione di recupero.`);
         toast("[ZONA PENALITÀ ATTIVATA]", true);
@@ -444,17 +483,14 @@ async function completeDaily(id) {
   const md = S.missione_giornaliera;
   const m = md.missioni.find((x) => x.id === id);
   if (!m || m.fatta) return;
-  const ok = await resolveAndAward(m.testo, m.stat, m.xp);
+  const ok = await awardActivity("MISSIONE GIORNALIERA", { testo: m.testo, xp: m.xp, abilita: m.abilita });
   if (!ok) return render();
   m.fatta = true;
-  log(`Missione giornaliera: "${m.testo}" completata.`);
   if (md.missioni.every((x) => x.fatta)) {
-    const c = S.albero_abilita.DSC.sotto.Costanza;
-    c.serie_giorni = (c.serie_giorni || 0) + 1;
+    S.serie_giorni = (S.serie_giorni || 0) + 1;
     toast("[MISSIONE GIORNALIERA COMPLETATA]");
-    toast(`[SERIE: ${c.serie_giorni} GIORNI]`);
-    log(`Missione giornaliera completata. Serie: ${c.serie_giorni}.`);
-    await resolveAndAward("Missione giornaliera completata", ["DSC/Costanza"], XP.bassa);
+    toast(`[SERIE: ${S.serie_giorni} GIORNI]`);
+    log(`Missione giornaliera completata. Serie: ${S.serie_giorni}.`);
   }
   save();
   render();
@@ -463,10 +499,9 @@ async function completeDaily(id) {
 async function completePeriodic(listName, idx) {
   const m = S[listName][idx];
   if (!m || m.fatta) return;
-  const ok = await resolveAndAward(m.testo, m.stat || ["DSC/Organizzazione"], m.xp || XP.media);
+  const ok = await awardActivity("MISSIONE", { testo: m.testo, xp: m.xp || XP.media, abilita: m.abilita });
   if (!ok) return render();
   m.fatta = true;
-  log(`Missione "${m.testo}" completata.`);
   save();
   render();
 }
@@ -486,18 +521,6 @@ async function completeRecupero() {
   render();
 }
 
-function spendPoint(macro, sub) {
-  const p = S.player;
-  const s = S.albero_abilita[macro].sotto[sub];
-  if (p.punti_liberi <= 0 || s.valore >= 100) return;
-  s.valore += 1;
-  p.punti_liberi -= 1;
-  recomputeMacro(macro);
-  log(`Punto libero assegnato a ${macro} › ${sub} (${s.valore}).`);
-  save();
-  render();
-}
-
 /* ---------- rendering ---------- */
 function renderStato() {
   const p = S.player;
@@ -507,40 +530,38 @@ function renderStato() {
   $("#p-gold").innerHTML = `<span class="gold">${Math.floor(p.gold)} ₲</span>`;
   $("#p-classe").textContent = p.classe;
   $("#p-obiettivo").textContent = p.classe_obiettivo;
-  $("#p-serie").textContent = `${S.albero_abilita.DSC.sotto.Costanza.serie_giorni || 0} giorni`;
+  $("#p-serie").textContent = `${S.serie_giorni || 0} giorni`;
   $("#p-grazia").textContent = `${S.giorni_grazia.rimasti} / 2`;
-  $("#p-punti").textContent = p.punti_liberi;
   const need = xpNeeded(p.livello);
   $("#p-xpbar").style.width = Math.min(100, (100 * p.xp_livello) / need) + "%";
   $("#p-xptext").textContent = `${p.xp_livello} / ${need} XP · oggi +${p.xp_oggi} XP · totale ${p.xp_totale} XP`;
 
-  const canSpend = p.punti_liberi > 0;
-  $("#macro-list").innerHTML = Object.entries(S.albero_abilita)
-    .map(([code, m]) => {
-      const subs = Object.entries(m.sotto)
-        .map(([n, s]) => {
-          if (s.bloccata) return `<div class="sub locked"><span>${esc(n)}</span><span>bloccata</span><span></span></div>`;
-          const plus = canSpend ? `<button class="ghost" style="padding:0 6px" data-spend="${esc(code)}|${esc(n)}">+</button>` : `<span class="num">${s.valore}</span>`;
-          return `<div class="sub"><span>${esc(n)}</span><div class="bar"><div class="fill" style="width:${s.valore}%"></div></div>${plus}</div>`;
+  const list = [...S.abilita].sort((a, b) => b.livello - a.livello || b.xp - a.xp);
+  $("#skill-list").innerHTML = list.length
+    ? list
+        .map((a) => {
+          const max = a.livello >= SKILL_MAX;
+          const pct = max ? 100 : (100 * a.xp) / skillNeed(a.livello);
+          return `<div class="skill"><div class="skill-head"><span>${esc(a.nome)} <span class="muted small">${a.tipo === "passiva" ? "passiva" : "attiva"}</span></span>
+            <span class="num">${max ? "MAX" : "Lv." + a.livello}</span></div>
+            <div class="bar"><div class="fill" style="width:${pct}%"></div></div></div>`;
         })
-        .join("");
-      return `<details class="macro"><summary><span class="sigla">${esc(code)}</span>
-        <div><div>${esc(m.nome)}</div><div class="bar"><div class="fill" style="width:${m.valore}%"></div></div></div>
-        <span class="num">${m.valore}</span></summary><div class="subs">${subs}</div></details>`;
-    })
-    .join("");
+        .join("")
+    : `<div class="empty">Nessuna abilità. Le abilità nascono dalle attività che registri.</div>`;
 }
 
 function questHTML(m, attr) {
-  const tags = (m.stat || []).join(" · ");
+  const tags = m.abilita || "";
   return `<label class="quest ${m.fatta ? "done" : ""}">
     <input type="checkbox" ${m.fatta ? "checked disabled" : ""} ${attr}>
-    <div><div class="qtext">${esc(m.testo)}</div><div class="tags">${esc(tags)} · ${m.xp || XP.media} XP</div></div></label>`;
+    <div><div class="qtext">${esc(m.testo)}</div><div class="tags">${tags ? esc(tags) + " · " : ""}${m.xp || XP.media} XP</div></div></label>`;
 }
 
 function renderMissioni() {
   const md = S.missione_giornaliera;
-  $("#daily-list").innerHTML = md.missioni.map((m) => questHTML(m, `data-daily="${m.id}"`)).join("");
+  $("#daily-list").innerHTML = md.missioni.length
+    ? md.missioni.map((m) => questHTML(m, `data-daily="${m.id}"`)).join("")
+    : `<div class="empty">Missioni da definire.</div>`;
   const done = md.missioni.filter((m) => m.fatta).length;
   $("#daily-status").textContent = `Progresso: ${done} / ${md.missioni.length}`;
 
@@ -557,6 +578,10 @@ function renderMissioni() {
 }
 
 function renderDungeon() {
+  if (!S.dungeon.length) {
+    $("#dungeon-list").innerHTML = `<div class="window"><div class="window-title">DUNGEON</div><div class="empty">Nessun dungeon attivo.</div></div>`;
+    return;
+  }
   $("#dungeon-list").innerHTML = S.dungeon
     .map((d) => {
       const bosses = d.boss || [];
@@ -638,6 +663,8 @@ function bindEvents() {
     toast("[DRIVE SCOLLEGATO]");
   });
 
+  $("#btn-activity").addEventListener("click", registerActivity);
+
   document.querySelectorAll(".tabbar button").forEach((b) =>
     b.addEventListener("click", () => {
       document.querySelectorAll(".tabbar button").forEach((x) => x.classList.toggle("active", x === b));
@@ -651,7 +678,6 @@ function bindEvents() {
     if (t.matches("[data-daily]")) { e.preventDefault(); completeDaily(Number(t.dataset.daily)); }
     else if (t.matches("[data-periodic]")) { e.preventDefault(); const [n, i] = t.dataset.periodic.split("|"); completePeriodic(n, Number(i)); }
     else if (t.matches("[data-recupero]")) { e.preventDefault(); completeRecupero(); }
-    else if (t.matches("[data-spend]")) { e.preventDefault(); const [m, s] = t.dataset.spend.split("|"); spendPoint(m, s); }
   });
 
   $("#btn-export").addEventListener("click", () => {
@@ -669,7 +695,7 @@ function bindEvents() {
     if (!f) return;
     try {
       const data = JSON.parse(await f.text());
-      if (!data.player || !data.albero_abilita) throw new Error("formato non valido");
+      if (!data.player) throw new Error("formato non valido");
       const res = await ask("IMPORTA", "<p>I dati su questo dispositivo verranno sostituiti con quelli del file.</p>", [
         { label: "Sostituisci", value: "ok", cls: "danger" },
         { label: "Annulla", value: "annulla", cls: "ghost" },
